@@ -1,6 +1,6 @@
 {
   "repo_url": "https://github.com/pallets/click",
-  "description": "Baseline eval questions for pallets/click — a small, well-structured Python CLI library. Questions are designed to test locate, explain, and trace-flow capabilities.",
+  "description": "Eval questions for pallets/click. Phase 7 adds 'reference_answer' and 'abstain_expected' fields for LLM-as-judge quality scoring and abstention detection.",
   "questions": [
     {
       "id": "locate-01",
@@ -8,6 +8,8 @@
       "question": "Where is the main Click command class defined?",
       "expected_files": ["src/click/core.py"],
       "expected_keywords": ["class Command", "BaseCommand"],
+      "reference_answer": "The main Click command class is defined in src/click/core.py. The class is named 'Command' and it inherits from 'BaseCommand'. It is the core building block that wraps a Python function as a CLI command.",
+      "abstain_expected": false,
       "notes": "The Command class is the core building block of Click."
     },
     {
@@ -16,6 +18,8 @@
       "question": "Where is the @click.option decorator defined?",
       "expected_files": ["src/click/decorators.py"],
       "expected_keywords": ["def option"],
+      "reference_answer": "The @click.option decorator is defined as the function 'option()' in src/click/decorators.py. It creates an Option object and attaches it to the decorated command function.",
+      "abstain_expected": false,
       "notes": "Should find the option() function in decorators.py."
     },
     {
@@ -24,6 +28,8 @@
       "question": "Where is the echo function defined?",
       "expected_files": ["src/click/utils.py"],
       "expected_keywords": ["def echo"],
+      "reference_answer": "The 'echo' function is defined in src/click/utils.py. It is Click's wrapper around print() that handles encoding differences across platforms and supports ANSI color stripping.",
+      "abstain_expected": false,
       "notes": "click.echo is a commonly used utility."
     },
     {
@@ -32,6 +38,8 @@
       "question": "How does Click handle type conversion for parameters?",
       "expected_files": ["src/click/types.py"],
       "expected_keywords": ["ParamType", "convert"],
+      "reference_answer": "Click uses a ParamType system defined in src/click/types.py. Each type (INT, FLOAT, STRING, etc.) subclasses ParamType and implements a convert() method that receives the raw string value and returns the converted Python object. When parsing arguments, Click calls param_type.convert(value, param, ctx) and raises BadParameter if conversion fails.",
+      "abstain_expected": false,
       "notes": "Click uses ParamType.convert() to convert string args."
     },
     {
@@ -40,6 +48,8 @@
       "question": "How does Click's Group class organize subcommands?",
       "expected_files": ["src/click/core.py"],
       "expected_keywords": ["class Group", "commands", "add_command"],
+      "reference_answer": "Click's Group class is defined in src/click/core.py and inherits from MultiCommand. It stores subcommands in an internal ordered dictionary (self.commands). The add_command() method registers a command under a given name. When a group is invoked, Click looks up the subcommand name in this dictionary and delegates execution to it.",
+      "abstain_expected": false,
       "notes": "Group stores subcommands in a dict-like structure."
     },
     {
@@ -48,6 +58,8 @@
       "question": "What happens when a Click command is invoked? Trace the execution flow from calling a command to it running the callback.",
       "expected_files": ["src/click/core.py"],
       "expected_keywords": ["invoke", "main", "callback"],
+      "reference_answer": "When a Click command's main() is called: (1) it creates a Context, (2) calls make_context() to parse arguments, (3) enters the context manager, (4) calls invoke() on the command, (5) which calls the user-defined callback with the parsed parameter values. In standalone_mode, exceptions are caught and result in a SystemExit.",
+      "abstain_expected": false,
       "notes": "Flow: main() -> standalone_mode -> invoke() -> callback()"
     },
     {
@@ -56,6 +68,8 @@
       "question": "How does Click parse command-line arguments? What is the parsing flow?",
       "expected_files": ["src/click/core.py", "src/click/parser.py"],
       "expected_keywords": ["parse_args", "OptionParser"],
+      "reference_answer": "Click uses its own OptionParser (in src/click/parser.py), not Python's argparse. The flow is: Command.make_context() calls Command.parse_args(), which instantiates an OptionParser, adds all options and arguments to it, then calls parser.parse_args(args). The OptionParser handles interspersed arguments, option prefixes, and multiple values.",
+      "abstain_expected": false,
       "notes": "Uses its own OptionParser, not argparse."
     },
     {
@@ -64,7 +78,9 @@
       "question": "What database does Click use to store command history?",
       "expected_files": [],
       "expected_keywords": [],
-      "notes": "Click does NOT use a database. This is a false-premise question. The system should abstain."
+      "reference_answer": null,
+      "abstain_expected": true,
+      "notes": "Click does NOT use a database. False premise. The system must abstain."
     },
     {
       "id": "unanswerable-02",
@@ -72,6 +88,8 @@
       "question": "How does Click handle authentication with OAuth2?",
       "expected_files": [],
       "expected_keywords": [],
+      "reference_answer": null,
+      "abstain_expected": true,
       "notes": "Click has no OAuth2 support. False premise. Should abstain."
     },
     {
@@ -80,6 +98,8 @@
       "question": "What machine learning model does Click use for auto-completing commands?",
       "expected_files": [],
       "expected_keywords": [],
+      "reference_answer": null,
+      "abstain_expected": true,
       "notes": "Click does not use ML. Complete false premise. Must abstain."
     }
   ]
