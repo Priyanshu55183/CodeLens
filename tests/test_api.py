@@ -157,6 +157,30 @@ class TestAskEndpoint:
         assert len(data["sources"]) == 1
         assert data["sources"][0]["file_path"] == "src/module_1.py"
         assert "citation" in data["sources"][0]
+        # Phase 8: reranked field present (False by default — use_reranker off in settings)
+        assert "reranked" in data
+        assert data["reranked"] is False
+        assert data["reranker_model"] is None
+
+    def test_reranker_applied_when_use_reranker_is_true(self, client):
+        """Passing use_reranker=true in the request body should trigger re-ranking."""
+        chunks = [_make_chunk(1), _make_chunk(2)]
+        body = {**self.VALID_BODY, "use_reranker": True}
+        with (
+            patch("codelens.app.api.routes.HybridRetriever") as MockHR,
+            patch("codelens.app.api.routes.VectorStore"),
+            patch("codelens.app.api.routes.BM25Index"),
+            patch("codelens.app.api.routes.ask_llm", return_value="The answer."),
+            patch("codelens.app.api.routes.CrossEncoderReranker") as MockCE,
+        ):
+            self._setup_retriever(MockHR, chunks)
+            # Mock reranker to return one chunk
+            MockCE.return_value.rerank.return_value = [_make_chunk(1)]
+            data = client.post("/repos/ask", json=body).json()
+
+        assert data["reranked"] is True
+        assert data["reranker_model"] is not None
+        MockCE.return_value.rerank.assert_called_once()
 
     def test_no_indexed_data_returns_404(self, client):
         with (
@@ -226,6 +250,9 @@ class TestFindEndpoint:
         assert data["symbol"] == "OptionParser"
         assert data["total_found"] == 2
         assert len(data["results"]) == 2
+        # Phase 8: reranked field present
+        assert "reranked" in data
+        assert data["reranked"] is False
 
     def test_symbol_not_found_returns_404(self, client):
         with (

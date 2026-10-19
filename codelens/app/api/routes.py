@@ -30,7 +30,7 @@ from fastapi import APIRouter, HTTPException, status
 from codelens.app.config import get_settings
 from codelens.app.ingestion.cloner import parse_github_url
 from codelens.app.ingestion.indexer import index_repo
-from codelens.app.retrieval import VectorStore, BM25Index, HybridRetriever, SymbolFinder, RetrievedChunk
+from codelens.app.retrieval import VectorStore, BM25Index, HybridRetriever, SymbolFinder, RetrievedChunk, CrossEncoderReranker
 from codelens.app.llm_client import ask_llm
 from codelens.app.api.schemas import (
     IndexRequest,
@@ -181,13 +181,20 @@ def ask_endpoint(body: AskRequest) -> AskResponse:
             },
         )
 
-    top_k = body.top_k or settings.top_k
-    logger.info("POST /repos/ask — %s/%s q=%r mode=%s", owner, repo_name, body.question, mode)
+    # When re-ranking, oversample candidates so the cross-encoder has a richer pool
+    use_rerank = body.use_reranker if body.use_reranker is not None else settings.use_reranker
+    retrieval_top_k = settings.reranker_candidates if use_rerank else (body.top_k or settings.top_k)
+    final_top_k = settings.reranker_top_k if use_rerank else (body.top_k or settings.top_k)
+
+    logger.info(
+        "POST /repos/ask — %s/%s q=%r mode=%s rerank=%s",
+        owner, repo_name, body.question, mode, use_rerank,
+    )
 
     _, _, retriever = _make_retriever(settings)
 
     try:
-        chunks = retriever.query(owner, repo_name, body.question, top_k=top_k, mode=mode)
+        chunks = retriever.query(owner, repo_name, body.question, top_k=retrieval_top_k, mode=mode)
     except Exception as exc:
         logger.exception("Retrieval failed for %s/%s", owner, repo_name)
         raise HTTPException(
@@ -204,6 +211,17 @@ def ask_endpoint(body: AskRequest) -> AskResponse:
                 "detail": "Index the repository first using POST /repos/index.",
             },
         )
+
+    # Phase 8: Cross-encoder re-ranking
+    if use_rerank:
+        try:
+            reranker = CrossEncoderReranker(model=settings.reranker_model)
+            chunks = reranker.rerank(body.question, chunks, top_n=final_top_k)
+        except Exception as exc:
+            logger.warning("Re-ranking failed, falling back to original ranking: %s", exc)
+            chunks = chunks[:final_top_k]
+    else:
+        chunks = chunks[:final_top_k]
 
     context = build_context(chunks)
     prompt = build_prompt(body.question, context)
@@ -232,6 +250,8 @@ def ask_endpoint(body: AskRequest) -> AskResponse:
         sources=[_chunk_to_info(c) for c in chunks],
         provider=settings.llm_provider,
         model=settings.resolved_llm_model,
+        reranked=use_rerank,
+        reranker_model=settings.reranker_model if use_rerank else None,
     )
 
 
@@ -264,10 +284,13 @@ def find_endpoint(body: FindRequest) -> FindResponse:
             detail={"error": "invalid_repo_url", "message": str(exc), "detail": body.repo_url},
         ) from exc
 
-    top_k = body.top_k or settings.top_k
+    use_rerank = body.use_reranker if body.use_reranker is not None else settings.use_reranker
+    find_top_k = settings.reranker_candidates if use_rerank else (body.top_k or settings.top_k)
+    final_top_k = settings.reranker_top_k if use_rerank else (body.top_k or settings.top_k)
+
     logger.info(
-        "POST /repos/find — %s/%s symbol=%r type=%s fuzzy=%s",
-        owner, repo_name, body.symbol, body.symbol_type, body.fuzzy,
+        "POST /repos/find — %s/%s symbol=%r type=%s fuzzy=%s rerank=%s",
+        owner, repo_name, body.symbol, body.symbol_type, body.fuzzy, use_rerank,
     )
 
     vector_store, bm25_index, _ = _make_retriever(settings)
@@ -279,7 +302,7 @@ def find_endpoint(body: FindRequest) -> FindResponse:
             repo=repo_name,
             symbol_name=body.symbol,
             symbol_type=body.symbol_type,
-            top_k=top_k,
+            top_k=find_top_k,
             fuzzy=body.fuzzy,
         )
     except Exception as exc:
@@ -299,12 +322,25 @@ def find_endpoint(body: FindRequest) -> FindResponse:
             },
         )
 
+    # Phase 8: Cross-encoder re-ranking using symbol name as query
+    if use_rerank:
+        try:
+            reranker = CrossEncoderReranker(model=settings.reranker_model)
+            results = reranker.rerank(body.symbol, results, top_n=final_top_k)
+        except Exception as exc:
+            logger.warning("Re-ranking failed for find, using original ranking: %s", exc)
+            results = results[:final_top_k]
+    else:
+        results = results[:final_top_k]
+
     return FindResponse(
         symbol=body.symbol,
         symbol_type=body.symbol_type,
         fuzzy=body.fuzzy,
         total_found=len(results),
         results=[_chunk_to_info(c) for c in results],
+        reranked=use_rerank,
+        reranker_model=settings.reranker_model if use_rerank else None,
     )
 
 

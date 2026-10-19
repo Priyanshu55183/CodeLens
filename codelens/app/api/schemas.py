@@ -91,6 +91,13 @@ class AskRequest(BaseModel):
         ge=1,
         le=50,
     )
+    use_reranker: bool | None = Field(
+        default=None,
+        description=(
+            "Enable cross-encoder re-ranking for this request. "
+            "None (default) uses the server's USE_RERANKER setting."
+        ),
+    )
 
 
 class AskResponse(BaseModel):
@@ -103,6 +110,10 @@ class AskResponse(BaseModel):
     sources: list[ChunkInfo] = Field(..., description="Code chunks used to generate the answer.")
     provider: str = Field(..., description="LLM provider used for answering.")
     model: str = Field(..., description="Specific LLM model used for answering.")
+    reranked: bool = Field(False, description="Whether cross-encoder re-ranking was applied.")
+    reranker_model: str | None = Field(
+        None, description="Cross-encoder model used for re-ranking (if reranked=true)."
+    )
 
 
 # ── /repos/find ──────────────────────────────────────────────────────────────
@@ -139,6 +150,13 @@ class FindRequest(BaseModel):
         ge=1,
         le=50,
     )
+    use_reranker: bool | None = Field(
+        default=None,
+        description=(
+            "Enable cross-encoder re-ranking for this request. "
+            "None (default) uses the server's USE_RERANKER setting."
+        ),
+    )
 
 
 class FindResponse(BaseModel):
@@ -149,6 +167,10 @@ class FindResponse(BaseModel):
     fuzzy: bool = Field(..., description="Whether fuzzy matching was used.")
     total_found: int = Field(..., description="Number of symbol definitions found.")
     results: list[ChunkInfo] = Field(..., description="Matching symbol definitions.")
+    reranked: bool = Field(False, description="Whether cross-encoder re-ranking was applied.")
+    reranker_model: str | None = Field(
+        None, description="Cross-encoder model used for re-ranking (if reranked=true)."
+    )
 
 
 # ── /repos/status ────────────────────────────────────────────────────────────

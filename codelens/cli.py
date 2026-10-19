@@ -35,6 +35,7 @@ from codelens.app.retrieval import (
     HybridRetriever,
     SymbolFinder,
     RetrievedChunk,
+    CrossEncoderReranker,
 )
 from codelens.app.llm_client import ask_llm
 
@@ -116,8 +117,13 @@ def cmd_ask(args: argparse.Namespace) -> None:
 
     console.print(f"\n[bold blue]Question:[/bold blue] {args.question}\n")
 
+    # Determine whether to use re-ranker
+    use_rerank = settings.use_reranker and not getattr(args, "no_rerank", False)
+
     # Step 1: Retrieve relevant chunks (Hybrid dense + sparse)
     mode = getattr(args, "mode", None) or settings.retrieval_mode
+    # When re-ranking, fetch more candidates so the cross-encoder has a richer pool
+    retrieval_top_k = settings.reranker_candidates if use_rerank else settings.top_k
     vector_store = VectorStore(
         chroma_dir=settings.chroma_dir,
         api_key=settings.openai_api_key,
@@ -132,14 +138,25 @@ def cmd_ask(args: argparse.Namespace) -> None:
         dense_weight=settings.dense_weight,
         bm25_weight=settings.bm25_weight,
     )
-    chunks = retriever.query(owner, repo_name, args.question, top_k=settings.top_k, mode=mode)
+    chunks = retriever.query(owner, repo_name, args.question, top_k=retrieval_top_k, mode=mode)
 
     if not chunks:
         console.print("[yellow]No indexed data found. Run 'index' first.[/yellow]")
         return
 
+    # Step 1b: Re-rank candidates with cross-encoder (Phase 8)
+    if use_rerank:
+        console.print(
+            f"[dim]Retrieved {len(chunks)} candidates. Re-ranking with [{settings.reranker_model}]...[/dim]\n"
+        )
+        reranker = CrossEncoderReranker(model=settings.reranker_model)
+        chunks = reranker.rerank(args.question, chunks, top_n=settings.reranker_top_k)
+        console.print(f"[dim]Re-ranked → top {len(chunks)} chunks (mode: {mode})[/dim]\n")
+    else:
+        chunks = chunks[:settings.top_k]
+        console.print(f"[dim]Retrieved {len(chunks)} code snippets (mode: {mode})[/dim]\n")
+
     # Show retrieved sources
-    console.print(f"[dim]Retrieved {len(chunks)} code snippets (mode: {mode})[/dim]\n")
     for i, chunk in enumerate(chunks, 1):
         console.print(f"  [dim]{i}. {chunk.citation} (score/dist: {chunk.distance:.4f})[/dim]")
     console.print()
@@ -174,11 +191,13 @@ def cmd_find(args: argparse.Namespace) -> None:
     symbol = args.symbol
     symbol_type = getattr(args, "type", None) or None
     fuzzy = not getattr(args, "exact", False)
+    use_rerank = settings.use_reranker and not getattr(args, "no_rerank", False)
 
     console.print(
         f"\n[bold blue]Finding symbol:[/bold blue] [bold]{symbol}[/bold]"
         + (f" [dim](type: {symbol_type})[/dim]" if symbol_type else "")
         + (" [dim](exact)[/dim]" if not fuzzy else "")
+        + (" [dim](✓ reranked)[/dim]" if use_rerank else "")
         + "\n"
     )
 
@@ -190,18 +209,26 @@ def cmd_find(args: argparse.Namespace) -> None:
     bm25_index = BM25Index(bm25_dir=settings.bm25_dir)
     finder = SymbolFinder(vector_store=vector_store, bm25_index=bm25_index)
 
+    # Fetch more candidates if reranking
+    find_top_k = settings.reranker_candidates if use_rerank else settings.top_k
+
     results = finder.find(
         owner=owner,
         repo=repo_name,
         symbol_name=symbol,
         symbol_type=symbol_type,
-        top_k=settings.top_k,
+        top_k=find_top_k,
         fuzzy=fuzzy,
     )
 
     if not results:
         console.print("[yellow]No matching symbols found. Did you index the repo first?[/yellow]")
         return
+
+    # Re-rank symbol results using the symbol name as query
+    if use_rerank and results:
+        reranker = CrossEncoderReranker(model=settings.reranker_model)
+        results = reranker.rerank(symbol, results, top_n=settings.reranker_top_k)
 
     console.print(f"[dim]Found {len(results)} definition(s):[/dim]\n")
 
@@ -290,6 +317,13 @@ def main() -> None:
         default=None,
         help="Retrieval strategy: hybrid (default), vector, or bm25",
     )
+    ask_parser.add_argument(
+        "--no-rerank",
+        dest="no_rerank",
+        action="store_true",
+        default=False,
+        help="Disable cross-encoder re-ranking even if USE_RERANKER=true in .env",
+    )
 
     # find command
     find_parser = subparsers.add_parser("find", help="Find a symbol definition by name")
@@ -307,6 +341,13 @@ def main() -> None:
         action="store_true",
         default=False,
         help="Only return exact name matches (no substring/fuzzy matching)",
+    )
+    find_parser.add_argument(
+        "--no-rerank",
+        dest="no_rerank",
+        action="store_true",
+        default=False,
+        help="Disable cross-encoder re-ranking even if USE_RERANKER=true in .env",
     )
 
     # serve command (Phase 6)

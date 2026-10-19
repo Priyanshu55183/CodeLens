@@ -22,6 +22,5 @@ google-generativeai>=0.3.0
 fastapi>=0.104.0
 uvicorn>=0.24.0
 
-# Phase 6+: Will be needed later
-# streamlit>=1.28.0
-# langfuse>=2.0.0
+# Phase 8: Cross-encoder re-ranking (optional — enables USE_RERANKER=true)
+sentence-transformers>=2.7.0

@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     dense_weight: float = 1.0              # Relative weight for dense vector search
     bm25_weight: float = 1.0               # Relative weight for sparse BM25 search
 
+    # ── Re-Ranking (Phase 8) ───────────────────────────────────
+    use_reranker: bool = False             # Enable cross-encoder re-ranking
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    reranker_top_k: int = 5               # Final chunks to return after re-ranking
+    reranker_candidates: int = 20         # Candidates fetched for re-ranker to score
+
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",
