@@ -25,6 +25,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.markdown import Markdown
+from rich.live import Live
 
 from codelens.app.config import get_settings
 from codelens.app.ingestion.cloner import parse_github_url
@@ -37,9 +38,17 @@ from codelens.app.retrieval import (
     RetrievedChunk,
     CrossEncoderReranker,
 )
-from codelens.app.llm_client import ask_llm
+from codelens.app.llm_client import ask_llm, stream_llm
+
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 console = Console()
+
 
 # ── System prompt for grounded Q&A ──────────────────────────────
 SYSTEM_PROMPT = """\
@@ -99,7 +108,7 @@ def cmd_index(args: argparse.Namespace) -> None:
     result = index_repo(args.repo_url, settings)
 
     # Display results in a nice table
-    table = Table(title="Indexing Complete ✓", show_header=False)
+    table = Table(title="Indexing Complete", show_header=False)
     table.add_column("Property", style="cyan")
     table.add_column("Value", style="green")
     table.add_row("Repository", f"{result.owner}/{result.repo}")
@@ -165,22 +174,54 @@ def cmd_ask(args: argparse.Namespace) -> None:
     context = build_context(chunks)
     prompt = build_prompt(args.question, context)
 
-    console.print("[dim]Thinking...[/dim]\n")
-    answer = ask_llm(
-        prompt=prompt,
-        system_prompt=SYSTEM_PROMPT,
-        provider=settings.llm_provider,
-        model=settings.resolved_llm_model,
-        api_key=settings.active_api_key,
-        temperature=0.0,
-    )
+    should_stream = not getattr(args, "no_stream", False)
 
-    # Step 3: Display answer
-    console.print(Panel(
-        Markdown(answer),
-        title="[bold green]CodeLens Answer[/bold green]",
-        border_style="green",
-    ))
+    if should_stream:
+        accumulated: list[str] = []
+        with Live(
+            Panel(
+                Markdown(""),
+                title="[bold green]CodeLens Answer[/bold green]",
+                border_style="green",
+            ),
+            console=console,
+            refresh_per_second=10,
+        ) as live:
+            for token in stream_llm(
+                prompt=prompt,
+                system_prompt=SYSTEM_PROMPT,
+                provider=settings.llm_provider,
+                model=settings.resolved_llm_model,
+                api_key=settings.active_api_key,
+                temperature=0.0,
+            ):
+                if token:
+                    accumulated.append(token)
+                    live.update(
+                        Panel(
+                            Markdown("".join(accumulated)),
+                            title="[bold green]CodeLens Answer[/bold green]",
+                            border_style="green",
+                        )
+                    )
+    else:
+        console.print("[dim]Thinking...[/dim]\n")
+        answer = ask_llm(
+            prompt=prompt,
+            system_prompt=SYSTEM_PROMPT,
+            provider=settings.llm_provider,
+            model=settings.resolved_llm_model,
+            api_key=settings.active_api_key,
+            temperature=0.0,
+        )
+
+        # Step 3: Display answer
+        console.print(Panel(
+            Markdown(answer),
+            title="[bold green]CodeLens Answer[/bold green]",
+            border_style="green",
+        ))
+
 
 
 def cmd_find(args: argparse.Namespace) -> None:
@@ -197,8 +238,9 @@ def cmd_find(args: argparse.Namespace) -> None:
         f"\n[bold blue]Finding symbol:[/bold blue] [bold]{symbol}[/bold]"
         + (f" [dim](type: {symbol_type})[/dim]" if symbol_type else "")
         + (" [dim](exact)[/dim]" if not fuzzy else "")
-        + (" [dim](✓ reranked)[/dim]" if use_rerank else "")
+        + (" [dim](reranked)[/dim]" if use_rerank else "")
         + "\n"
+
     )
 
     vector_store = VectorStore(
@@ -324,6 +366,14 @@ def main() -> None:
         default=False,
         help="Disable cross-encoder re-ranking even if USE_RERANKER=true in .env",
     )
+    ask_parser.add_argument(
+        "--no-stream",
+        dest="no_stream",
+        action="store_true",
+        default=False,
+        help="Disable streaming output and wait for the complete answer",
+    )
+
 
     # find command
     find_parser = subparsers.add_parser("find", help="Find a symbol definition by name")

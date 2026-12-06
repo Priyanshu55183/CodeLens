@@ -204,3 +204,28 @@ class ErrorDetail(BaseModel):
     error: str = Field(..., description="Machine-readable error type.")
     message: str = Field(..., description="Human-readable error description.")
     detail: str | None = Field(None, description="Optional additional context.")
+
+
+# ── Streaming Events (Phase 9) ────────────────────────────────────────────────
+
+class StreamTokenEvent(BaseModel):
+    """A single token delta yielded during streaming."""
+
+    token: str = Field(..., description="Incremental text token or chunk.")
+
+
+class StreamDoneEvent(BaseModel):
+    """Final payload emitted when streaming completes."""
+
+    question: str = Field(..., description="The original question.")
+    answer: str = Field(..., description="Complete generated answer.")
+    retrieval_mode: str = Field(..., description="Retrieval strategy used.")
+    chunks_retrieved: int = Field(..., description="Number of code chunks used as context.")
+    sources: list[ChunkInfo] = Field(..., description="Code chunks used to generate the answer.")
+    provider: str = Field(..., description="LLM provider used.")
+    model: str = Field(..., description="LLM model used.")
+    reranked: bool = Field(False, description="Whether cross-encoder re-ranking was applied.")
+    reranker_model: str | None = Field(
+        None, description="Cross-encoder model used for re-ranking (if reranked=true)."
+    )
+

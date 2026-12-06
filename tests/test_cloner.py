@@ -49,3 +49,14 @@ class TestParseGithubUrl:
         )
         assert owner == "my-org"
         assert repo == "my-cool-project"
+
+    def test_shorthand_owner_repo(self):
+        owner, repo = parse_github_url("Priyanshu55183/SQL_MINI_PROJECT")
+        assert owner == "Priyanshu55183"
+        assert repo == "SQL_MINI_PROJECT"
+
+    def test_shorthand_with_git_suffix(self):
+        owner, repo = parse_github_url("Priyanshu55183/SQL_MINI_PROJECT.git")
+        assert owner == "Priyanshu55183"
+        assert repo == "SQL_MINI_PROJECT"
+

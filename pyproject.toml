@@ -1,6 +1,6 @@
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "codelens"
@@ -25,6 +25,13 @@ dependencies = [
     "pytest>=7.4.0",
     "rich>=13.7.0",
 ]
+
+[project.scripts]
+codelens = "codelens.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["codelens*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

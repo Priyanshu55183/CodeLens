@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 
 
 def parse_github_url(url: str) -> tuple[str, str]:
-    """Extract (owner, repo_name) from a GitHub URL.
+    """Extract (owner, repo_name) from a GitHub URL or owner/repo shorthand.
 
     Supports:
+        owner/repo
+        owner/repo.git
         https://github.com/owner/repo
         https://github.com/owner/repo.git
         https://github.com/owner/repo/tree/branch
@@ -35,15 +37,25 @@ def parse_github_url(url: str) -> tuple[str, str]:
         ValueError: If the URL doesn't match expected GitHub patterns.
     """
     # Strip trailing slashes and .git suffix
-    url = url.rstrip("/")
+    url = url.strip().rstrip("/")
+    if url.endswith(".git"):
+        url = url[:-4]
+
     pattern = r"github\.com/([^/]+)/([^/.]+)"
     match = re.search(pattern, url)
-    if not match:
-        raise ValueError(
-            f"Could not parse GitHub URL: {url}. "
-            "Expected format: https://github.com/owner/repo"
-        )
-    return match.group(1), match.group(2)
+    if match:
+        return match.group(1), match.group(2)
+
+    shorthand_pattern = r"^([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)$"
+    shorthand_match = re.match(shorthand_pattern, url)
+    if shorthand_match:
+        return shorthand_match.group(1), shorthand_match.group(2)
+
+    raise ValueError(
+        f"Could not parse GitHub URL: {url}. "
+        "Expected format: https://github.com/owner/repo or owner/repo"
+    )
+
 
 
 def clone_repo(
@@ -77,14 +89,12 @@ def clone_repo(
         return repo_dir, sha
 
     # Build the clone URL (with token if provided)
+    base_url = f"https://github.com/{owner}/{repo_name}"
     if github_token:
         # Insert token for authentication
-        clone_url = url.replace(
-            "https://github.com",
-            f"https://{github_token}@github.com",
-        )
+        clone_url = f"https://{github_token}@github.com/{owner}/{repo_name}"
     else:
-        clone_url = url
+        clone_url = base_url
 
     logger.info("Cloning %s/%s into %s ...", owner, repo_name, repo_dir)
     repo_dir.mkdir(parents=True, exist_ok=True)

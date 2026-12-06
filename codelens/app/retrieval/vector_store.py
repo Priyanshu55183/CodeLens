@@ -81,11 +81,22 @@ class VectorStore:
         self.chroma_dir.mkdir(parents=True, exist_ok=True)
 
         self.client = chromadb.PersistentClient(path=str(chroma_dir))
-        self.embedding_fn = OpenAIEmbeddingFunction(
-            api_key=api_key,
-            model_name=embedding_model,
-        )
-        logger.info("ChromaDB initialized at %s", chroma_dir)
+        if (
+            embedding_model in ("all-MiniLM-L6-v2", "local")
+            or embedding_model.startswith("sentence-transformers/")
+            or (not api_key and (embedding_model.startswith("all-") or embedding_model == "local"))
+        ):
+            from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+
+            model = "all-MiniLM-L6-v2" if embedding_model == "local" else embedding_model
+            self.embedding_fn = SentenceTransformerEmbeddingFunction(model_name=model)
+            logger.info("ChromaDB initialized with local SentenceTransformer model: %s", model)
+        else:
+            self.embedding_fn = OpenAIEmbeddingFunction(
+                api_key=api_key,
+                model_name=embedding_model,
+            )
+            logger.info("ChromaDB initialized with OpenAI model: %s", embedding_model)
 
     def _collection_name(self, owner: str, repo: str) -> str:
         """Build a ChromaDB-safe collection name.
@@ -135,16 +146,35 @@ class VectorStore:
         # Batch the upserts (ChromaDB has a limit per call)
         for i in range(0, len(chunks), batch_size):
             batch = chunks[i : i + batch_size]
-            collection.upsert(
-                ids=[c.chunk_id for c in batch],
-                documents=[c.content for c in batch],
-                metadatas=[c.metadata for c in batch],
-            )
+            try:
+                collection.upsert(
+                    ids=[c.chunk_id for c in batch],
+                    documents=[c.content for c in batch],
+                    metadatas=[c.metadata for c in batch],
+                )
+            except Exception as exc:
+                err_str = str(exc)
+                if (
+                    "insufficient_quota" in err_str
+                    or "credit_balance_exhausted" in err_str
+                    or "429" in err_str
+                ):
+                    raise RuntimeError(
+                        "\n[OpenAI RateLimitError: 429 Insufficient Quota]\n"
+                        "Your OpenAI account has 0 credits remaining.\n\n"
+                        "To fix this, you have two options:\n"
+                        "1. (Free) Use local embeddings by adding this line to your .env file:\n"
+                        "   EMBEDDING_MODEL=all-MiniLM-L6-v2\n\n"
+                        "2. Add prepaid billing credits to your OpenAI account at:\n"
+                        "   https://platform.openai.com/settings/organization/billing/\n"
+                    ) from exc
+                raise
             logger.debug("Upserted batch %d-%d", i, i + len(batch))
 
         total = collection.count()
         logger.info("Added %d chunks. Collection now has %d documents.", len(chunks), total)
         return len(chunks)
+
 
     def query(
         self,
@@ -170,11 +200,30 @@ class VectorStore:
             logger.warning("Collection is empty — did you index first?")
             return []
 
-        results = collection.query(
-            query_texts=[query_text],
-            n_results=min(top_k, collection.count()),
-            include=["documents", "metadatas", "distances"],
-        )
+        try:
+            results = collection.query(
+                query_texts=[query_text],
+                n_results=min(top_k, collection.count()),
+                include=["documents", "metadatas", "distances"],
+            )
+        except Exception as exc:
+            err_str = str(exc)
+            if (
+                "insufficient_quota" in err_str
+                or "credit_balance_exhausted" in err_str
+                or "429" in err_str
+            ):
+                raise RuntimeError(
+                    "\n[OpenAI RateLimitError: 429 Insufficient Quota]\n"
+                    "Your OpenAI account has 0 credits remaining.\n\n"
+                    "To fix this, you have two options:\n"
+                    "1. (Free) Use local embeddings by adding this line to your .env file:\n"
+                    "   EMBEDDING_MODEL=all-MiniLM-L6-v2\n\n"
+                    "2. Add prepaid billing credits to your OpenAI account at:\n"
+                    "   https://platform.openai.com/settings/organization/billing/\n"
+                ) from exc
+            raise
+
 
         chunks: list[RetrievedChunk] = []
         # ChromaDB returns lists-of-lists (one per query text)

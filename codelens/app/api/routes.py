@@ -1,5 +1,5 @@
 """
-/repos router — index, ask, find, status endpoints (Phase 6).
+/repos router — index, ask, find, status endpoints (Phase 6); streaming ask (Phase 9).
 
 Design decisions:
 - BackgroundTasks is NOT used for indexing. Indexing can take 30-120 s for
@@ -19,19 +19,25 @@ Design decisions:
     500  — unexpected server error (logged + returned)
 - We catch ValueError/RuntimeError separately from generic Exception so
   the error category is surfaced in the response.
+- Phase 9: /repos/ask/stream returns Server-Sent Events (SSE).
+  Each event is a JSON line. Token events stream as they arrive;
+  the final "done" event carries sources + metadata so clients have
+  everything they need without a second round-trip.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import StreamingResponse
 
 from codelens.app.config import get_settings
 from codelens.app.ingestion.cloner import parse_github_url
 from codelens.app.ingestion.indexer import index_repo
 from codelens.app.retrieval import VectorStore, BM25Index, HybridRetriever, SymbolFinder, RetrievedChunk, CrossEncoderReranker
-from codelens.app.llm_client import ask_llm
+from codelens.app.llm_client import ask_llm, stream_llm
 from codelens.app.api.schemas import (
     IndexRequest,
     IndexResponse,
@@ -42,6 +48,8 @@ from codelens.app.api.schemas import (
     RepoStatusResponse,
     ChunkInfo,
     ErrorDetail,
+    StreamTokenEvent,
+    StreamDoneEvent,
 )
 
 # Re-use the system prompt from cli.py (single source of truth)
@@ -389,3 +397,141 @@ def repo_status(repo_url: str) -> RepoStatusResponse:
         indexed=indexed,
         chunk_count=count,
     )
+
+
+# ── POST /repos/ask/stream ───────────────────────────────────────────────────
+
+@router.post(
+    "/ask/stream",
+    summary="Ask a question and stream the answer via Server-Sent Events (SSE)",
+    description=(
+        "Retrieves relevant code chunks using hybrid search (and optional cross-encoder "
+        "re-ranking), then streams the LLM response tokens as Server-Sent Events (SSE). "
+        "Each chunk arrives as an `event: token` containing incremental text. "
+        "The stream concludes with an `event: done` carrying the full answer, source "
+        "citations, and metadata."
+    ),
+    responses={
+        200: {
+            "content": {"text/event-stream": {}},
+            "description": "Stream of SSE events (event: token, event: done, or event: error).",
+        },
+        400: {"model": ErrorDetail, "description": "Invalid repository URL or retrieval mode."},
+        404: {"model": ErrorDetail, "description": "Repository not indexed yet."},
+    },
+)
+def repo_ask_stream(body: AskRequest) -> StreamingResponse:
+    """Stream LLM answer for a question via SSE."""
+    settings = get_settings()
+
+    try:
+        owner, repo_name = parse_github_url(body.repo_url)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "invalid_repo_url", "message": str(exc), "detail": body.repo_url},
+        ) from exc
+
+    mode = body.retrieval_mode or settings.retrieval_mode
+    if mode not in ("hybrid", "vector", "bm25"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "invalid_retrieval_mode",
+                "message": f"Unknown retrieval mode '{mode}'.",
+                "detail": "Valid values: 'hybrid', 'vector', 'bm25'.",
+            },
+        )
+
+    # When re-ranking, oversample candidates so the cross-encoder has a richer pool
+    use_rerank = body.use_reranker if body.use_reranker is not None else settings.use_reranker
+    retrieval_top_k = settings.reranker_candidates if use_rerank else (body.top_k or settings.top_k)
+    final_top_k = settings.reranker_top_k if use_rerank else (body.top_k or settings.top_k)
+
+    logger.info(
+        "POST /repos/ask/stream — %s/%s q=%r mode=%s rerank=%s",
+        owner, repo_name, body.question, mode, use_rerank,
+    )
+
+    _, _, retriever = _make_retriever(settings)
+
+    try:
+        chunks = retriever.query(owner, repo_name, body.question, top_k=retrieval_top_k, mode=mode)
+    except Exception as exc:
+        logger.exception("Retrieval failed for %s/%s", owner, repo_name)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": "retrieval_failed", "message": str(exc), "detail": None},
+        ) from exc
+
+    if not chunks:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": "repo_not_indexed",
+                "message": f"No indexed data found for {owner}/{repo_name}.",
+                "detail": "Index the repository first using POST /repos/index.",
+            },
+        )
+
+    # Cross-encoder re-ranking
+    if use_rerank:
+        try:
+            reranker = CrossEncoderReranker(model=settings.reranker_model)
+            chunks = reranker.rerank(body.question, chunks, top_n=final_top_k)
+        except Exception as exc:
+            logger.warning("Re-ranking failed, falling back to original ranking: %s", exc)
+            chunks = chunks[:final_top_k]
+    else:
+        chunks = chunks[:final_top_k]
+
+    sources = [_chunk_to_info(c) for c in chunks]
+    context = build_context(chunks)
+    prompt = build_prompt(body.question, context)
+
+    def event_generator():
+        accumulated_tokens: list[str] = []
+        try:
+            for token in stream_llm(
+                prompt=prompt,
+                system_prompt=SYSTEM_PROMPT,
+                provider=settings.llm_provider,
+                model=settings.resolved_llm_model,
+                api_key=settings.active_api_key,
+                temperature=0.0,
+            ):
+                if token:
+                    accumulated_tokens.append(token)
+                    payload = json.dumps({"event": "token", "token": token})
+                    yield f"event: token\ndata: {payload}\n\n"
+        except Exception as exc:
+            logger.exception("Error during LLM streaming")
+            payload = json.dumps({"event": "error", "error": "stream_failed", "message": str(exc)})
+            yield f"event: error\ndata: {payload}\n\n"
+            return
+
+        full_answer = "".join(accumulated_tokens)
+        done_payload = json.dumps({
+            "event": "done",
+            "question": body.question,
+            "answer": full_answer,
+            "retrieval_mode": mode,
+            "chunks_retrieved": len(chunks),
+            "sources": [s.model_dump() for s in sources],
+            "provider": settings.llm_provider,
+            "model": settings.resolved_llm_model,
+            "reranked": use_rerank,
+            "reranker_model": settings.reranker_model if use_rerank else None,
+        })
+        yield f"event: done\ndata: {done_payload}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
